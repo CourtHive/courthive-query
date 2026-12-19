@@ -2,18 +2,20 @@
 # ─────────────────────────────────────────────────────────────────────
 # pre-push — the validation gate for this repo.
 #
-# GitHub Actions CI is DISABLED here. This repo is private, private repos
-# draw on the org's paid Actions quota, and that quota ran out on
-# 2026-09-27 — every private-repo job began dying in ~2s with no runner
-# assigned while public repos stayed green. `.github/workflows/ci.yml` is
-# reduced to `workflow_dispatch` (manual only) and THIS HOOK is what
-# gates the code now. Do not re-enable that workflow without deciding
-# who pays for it.
+# `.github/workflows/ci.yml` runs the same gate on every pull request and
+# every push to `main`, and `main` requires it. This hook runs it locally
+# first, so a red suite is caught before it leaves the machine.
+#
+# ── Public history guard (always, before anything else) ──
+#
+# scripts/check-public-history.sh refuses any pushed commit that does not
+# descend from this repository's public root: history from before the public
+# release lives in a private archive and must never be pushed here.
 #
 # ── What runs, and when ──
 #
-# Pushing to main/master runs the FULL gate — exactly the steps ci.yml
-# used to run. Pushing dev or a feature branch runs a fast guard, so the
+# Pushing to main/master runs the FULL gate — the same steps ci.yml
+# runs. Pushing dev or a feature branch runs a fast guard, so the
 # slow suite fires once per merge rather than once per commit.
 #
 # The intended flow (`dev` is the integration branch, and a checkpoint into
@@ -32,6 +34,9 @@
 # ─────────────────────────────────────────────────────────────────────
 set -e
 
+REFS=$(cat)
+printf '%s\n' "$REFS" | sh scripts/check-public-history.sh "$@"
+
 FULL=0
 while read -r local_ref local_sha remote_ref remote_sha; do
   [ -z "$remote_ref" ] && continue
@@ -40,11 +45,13 @@ while read -r local_ref local_sha remote_ref remote_sha; do
   case "$remote_ref" in
     refs/heads/main|refs/heads/master) FULL=1 ;;
   esac
-done
+done <<EOF
+$REFS
+EOF
 
 # Lockfiles must not carry an @pnpm/exe block. Only a pnpm other than this repo's packageManager pin writes one
-# (the standalone build). ci.yml has the same check, but it runs only on workflow_dispatch here, so the guard runs
-# on every push. The `@pnpm/exe.<platform>` optional deps of pnpm itself are legitimate and excluded.
+# (the standalone build). ci.yml has the same check; this one also runs on pushes of dev and feature branches.
+# The `@pnpm/exe.<platform>` optional deps of pnpm itself are legitimate and excluded.
 locks=$(git ls-files '*pnpm-lock.yaml')
 if [ -z "$locks" ]; then
   echo "✗ pre-push: no tracked pnpm-lock.yaml — the @pnpm/exe check would pass vacuously"
