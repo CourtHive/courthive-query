@@ -1,0 +1,30 @@
+{
+  "compilerOptions": {
+    "lib": ["ESNext.Array", "ES2017", "ES2022.Error"],
+    "module": "commonjs",
+    "declaration": true,
+    "removeComments": true,
+    "emitDecoratorMetadata": true,
+    "experimentalDecorators": true,
+    "allowSyntheticDefaultImports": true,
+    "noImplicitAny": false,
+    "target": "ES6",
+    "sourceMap": true,
+    "outDir": "./build",
+    "rootDir": "./src",
+    "incremental": true,
+    "esModuleInterop": true,
+    "forceConsistentCasingInFileNames": true,
+    "importHelpers": true,
+    "resolveJsonModule": true,
+    "noFallthroughCasesInSwitch": true,
+    "noImplicitReturns": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "skipLibCheck": true,
+    "strict": true,
+    "tsBuildInfoFile": "./build/.tsbuildinfo",
+    "types": ["node", "vitest/globals", "express", "supertest"]
+  },
+  "exclude": ["node_modules", "dist", "build", "migrations", "vitest.config.mts", "vitest.integration.config.mts"]
+}

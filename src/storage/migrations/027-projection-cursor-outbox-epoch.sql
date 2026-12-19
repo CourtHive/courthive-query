@@ -1,0 +1,11 @@
+-- 027-projection-cursor-outbox-epoch.sql
+-- The outbox epoch this consumer has drained under.
+--
+-- CFS writes `projection_outbox_sentinel` (CFS migration 075): one row with an epoch, emptied with the outbox by a
+-- crash when the outbox is UNLOGGED, and rewritten with a NEW epoch by Projection-Producer when it requests the rebuild.
+-- A crash also restarts the outbox's sequence, so this consumer's cursor can sit above every new seq and would skip the
+-- rebuild. Recording the epoch lets the consumer see the restart on its next poll — even when this process kept
+-- running across the database restart — and reset its cursor to 0.
+--
+-- NULL until the consumer first sees an epoch; it then adopts it without a reset.
+ALTER TABLE query_projection_cursor ADD COLUMN IF NOT EXISTS outbox_epoch UUID;

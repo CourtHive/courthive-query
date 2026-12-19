@@ -1,0 +1,70 @@
+-- 021-scope-events-by-tournament.sql
+--
+-- Re-key `query_events` on (tournament_id, event_id).
+--
+-- ── THE DEFECT ───────────────────────────────────────────────────────────────
+--
+-- `event_id` is unique WITHIN a TODS tournament record. Nothing makes it unique ACROSS
+-- records, and ingestion adapters carry SOURCE-SYSTEM ids straight through. With
+-- `PRIMARY KEY (event_id)` two tournaments holding the same event id fight over one row,
+-- and the last projection wins: `buildSnapshotPurge` deletes `WHERE tournament_id = $1`
+-- (matching nothing, because the row is stamped with the OTHER tournament), then the
+-- upsert's `ON CONFLICT (event_id) DO UPDATE` rewrites `tournament_id` to the writer.
+--
+-- That is a cross-tenant OVERWRITE, not a gap. The losing tournament reads as having no
+-- events at all; the winner's row is correct only until the loser is next saved; and a
+-- `tournament_id`-keyed cascade then deletes rows that logically belong to the other
+-- tournament.
+--
+-- ── MEASURED ON PROD, 2026-09-21 ─────────────────────────────────────────────
+--
+--   events across tournament records                                  54,690
+--   rows in query_events                                               6,042
+--   events absent under their own tournament                          48,648
+--     ...never projected (no row anywhere)                                 0
+--     ...COLLIDED (row exists, owned by another tournament)           48,648
+--   distinct tournaments affected                                     47,287
+--
+-- Every single one is a collision. The concentration is one adapter: **every college dual
+-- carries the literal string `eventId = 'dual'`**, so tens of thousands of tournaments collapse into a
+-- single row. Their drawIds, structureIds and matchUpIds are UUIDs — only the event id is
+-- shared, which is why this migration re-keys this table and not its siblings.
+--
+-- ── WHY THIS IS SAFE TO DO IN ONE STATEMENT ──────────────────────────────────
+--
+--   * 6,042 rows / 2 MB — the constraint swap is sub-second, so an ACCESS EXCLUSIVE lock
+--     here is not a production event the way it would be on `query_match_ups` (379 MB) or
+--     `query_match_up_competitors` (840 MB);
+--   * NO foreign key points AT `query_events`, and it points only at
+--     `query_tournaments(tournament_id)` — verified against a live database, so nothing else has to
+--     become composite alongside it;
+--   * `tournament_id` is already NOT NULL here and has no NULLs;
+--   * nothing READS this table. `query.service.ts` reads entries, match_ups and
+--     match_up_competitors only, and a sweep of seven repos found no other consumer. The
+--     collapse damages the college aggregate work being built ON this read model, not anything
+--     being served today — which is exactly why fixing it before that work lands is cheap.
+--
+-- `query_events_tournament_idx` on (tournament_id) is left in place. The new PK's leading
+-- column makes it redundant for lookups, but dropping an index is a separate decision with
+-- its own risk and belongs in its own migration.
+--
+-- ── WHAT THIS MIGRATION DOES NOT DO ──────────────────────────────────────────
+--
+-- It does not BACKFILL. The 48,648 collided events have no row of their own to correct —
+-- their data was overwritten, not merely mis-keyed — so they come back only by
+-- re-projecting their tournaments (`SnapshotProjectionService.enqueueSnapshots`, which
+-- re-emits from the record without re-saving it). That is a heavy job across 47,287
+-- tournaments and is deliberately separate from this schema change.
+--
+-- Until it runs, this table stays as short as it is today; the difference is that new and
+-- re-projected tournaments can no longer evict each other.
+--
+-- Nor does it re-key `query_draws`, `query_structures`, `query_seeds`, `query_match_ups` or
+-- `query_match_up_competitors`. They share the defect but hold only a handful of collided
+-- rows each (from tournaments re-pushed under a new tournamentId), two of them are live-read
+-- at 1.2 GB combined, and two intra-model FKs would have to become composite. That is a
+-- different risk class and wants `CREATE UNIQUE INDEX CONCURRENTLY` plus a lock window.
+
+ALTER TABLE query_events DROP CONSTRAINT IF EXISTS query_events_pkey;
+
+ALTER TABLE query_events ADD CONSTRAINT query_events_pkey PRIMARY KEY (tournament_id, event_id);

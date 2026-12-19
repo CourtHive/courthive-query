@@ -1,0 +1,26 @@
+# pnpm v11 reads project-level settings from pnpm-workspace.yaml (not from
+# .npmrc, which pnpm v11 no longer merges for non-auth keys). Mirrors
+# courthive-declarations / courthive-persons.
+
+allowBuilds:
+  '@swc/core': true
+  '@nestjs/core': true
+  unrs-resolver: true
+
+# minimumReleaseAge keeps pnpm's supply-chain freshness check active for
+# third-party packages; our own packages are exempt.
+minimumReleaseAge: 1440
+minimumReleaseAgeExclude:
+  - 'competition-factory'
+  - 'courthive-*'
+  - '@courthive/*'
+
+# Suppress the deps-status check before every `pnpm <script>` — lockfiles are
+# routinely briefly stale across the ecosystem's build cycles.
+verifyDepsBeforeRun: false
+
+overrides:
+  'competition-factory': link:../factory/packages/competition-factory
+  # Resolve against the sibling checkout in development, exactly as CFS and TMX do, so a factory
+  # change shows up without a publish cycle. CI strips link: specs and installs the pinned version.
+  typescript: 6.0.3 # block native TS7 (no classic JS API — crashes tsc/nest/sonarjs)

@@ -1,0 +1,159 @@
+name: ci
+
+on:
+  # ─────────────────────────────────────────────────────────────────
+  # DISABLED 2026-09-27 — this workflow no longer runs automatically.
+  #
+  # This repo is PRIVATE, and private repos draw on the organisation's
+  # PAID GitHub Actions quota. That quota ran out on 2026-09-27: every
+  # private-repo job began failing in ~2 seconds with no runner ever
+  # assigned, while public repos stayed green. Paying for it is not
+  # where the money should go, and waiting on (and being blocked by)
+  # GitHub was already costing time.
+  #
+  # The gate moved into `.husky/pre-push`, which runs THESE SAME steps
+  # locally when you push to the default branch. Work on `dev`, and
+  # checkpoint into the default branch LOCALLY with a merge commit
+  # (`git merge --no-ff dev`), then push — the hook runs the full
+  # suite then. A merge performed with GitHub's Merge button runs
+  # nothing, because the hook is client-side.
+  #
+  # Left here, reachable by hand, rather than deleted: the steps below
+  # are the canonical definition of this repo's gate, and `.husky/pre-push`
+  # is generated from them. If you re-enable automatic runs, decide who
+  # pays first.
+  # ─────────────────────────────────────────────────────────────────
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# courthive-query DOES carry a sibling `link:` override in pnpm-workspace.yaml
+# (`competition-factory: link:../factory`), so — like TMX and
+# courthive-public — CI must strip it before install. This comment previously
+# said the opposite, and the commit that added the override asserted "CI strips
+# link: specs and installs the pinned version" about a step that did not exist
+# here. The result was `Cannot find module` for the factory: the
+# runner has no ../factory clone, so the override resolves to a dangling
+# symlink no matter which version package.json pins. That is a SECOND failure
+# mode from the one the earlier revert diagnosed — that one was the factory
+# being unpublished, and it is fixed by 6.38.0; this one is not fixed by any
+# release.
+
+jobs:
+  verify:
+    name: lint · types · test · build
+    runs-on: ubuntu-latest
+
+    # A DATABASE IN CI. Until this was added, this repo had
+    # none — while carrying two specs that DID drive a real Postgres, gated
+    # behind PROJECTION_CONSUMER_VERIFY=true and skipped on every run. That is 16
+    # tests' worth of evidence nobody ever collected, on a service whose entire
+    # job is SQL: 19 migrations and 6 files issuing .query().
+    #
+    # Pinned to 18 because that is what production runs (`show server_version`
+    # measured on every deployed host). It is a MEASUREMENT, not a copy of a
+    # sibling repo.
+    # When Renovate proposes a bump, re-measure on the host: take it if
+    # production has moved, and block it with a Renovate packageRules entry if it
+    # has not. A pin justified only by a comment is not pinned.
+    #
+    # `src/tests/integration/harness.ts` creates a scratch database per spec and
+    # migrates it with MigrationRunnerService — the runner production uses — so
+    # the full 19-migration chain is executed on every CI run, which nothing did
+    # before.
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - uses: actions/checkout@v7
+      # A pnpm that does not match this repo's `packageManager` pin writes an `@pnpm/exe` block
+      # into the lockfile; a pnpm that DOES match strips it out again. Committed, it makes every
+      # correctly-provisioned checkout permanently dirty and drowns real work in `git status`. It was
+      # cleaned out of six repos on 2026-09-08 and reappeared in two working trees the same
+      # afternoon, so the committed state needs a guard rather than vigilance.
+      #
+      # The pattern excludes `@pnpm/exe.<platform>` — those are legitimate optional deps of `pnpm`
+      # itself and every clean lockfile holds 24 of them, so the obvious grep fails every repo.
+      - name: Lockfiles must not carry an @pnpm/exe block
+        run: |
+          locks=$(git ls-files '*pnpm-lock.yaml')
+          if [ -z "$locks" ]; then
+            echo "::error::no tracked pnpm-lock.yaml found — this check would pass vacuously"
+            exit 1
+          fi
+          bad=0
+          while IFS= read -r f; do
+            if grep -qE "@pnpm/exe[^.]" "$f"; then
+              echo "::error file=$f::$f carries an @pnpm/exe block, written only by a pnpm that does not match this repo's packageManager pin. Reinstall with the pinned pnpm and commit the lockfile."
+              bad=1
+            fi
+          done <<LOCKS
+          $locks
+          LOCKS
+          exit $bad
+
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: pnpm
+
+      # The override wins over the package.json pin, and the runner has no
+      # sibling clone, so it has to go before anything installs. Mirrors TMX and
+      # courthive-rankings 340ab59.
+      - name: 'Strip link: overrides for CI'
+        run: |
+          node -e "
+          const fs = require('fs');
+          if (fs.existsSync('pnpm-workspace.yaml')) {
+            const before = fs.readFileSync('pnpm-workspace.yaml', 'utf8');
+            const after = before.split('\n').filter(line => !/:\s*link:\S+\s*\$/.test(line)).join('\n');
+            if (after !== before) fs.writeFileSync('pnpm-workspace.yaml', after);
+          }
+          "
+
+      # --no-frozen-lockfile because stripping the override makes the lockfile
+      # stale by exactly one entry. The lockfile is KEPT rather than deleted:
+      # deleting it re-resolves every dependency and collides with
+      # `minimumReleaseAge: 1440`, failing unrelated PRs with
+      # ERR_PNPM_NO_MATURE_MATCHING_VERSION. `competition-factory` is
+      # already in minimumReleaseAgeExclude, so re-resolving just that one is
+      # safe — which is what makes this gate check the PUBLISHED factory.
+      - run: pnpm install --no-frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm check-types
+
+      # `columns` in TABLE_META is generated from the factory's readModel.READ_MODEL_COLUMNS, which
+      # owns the row shape. It was restated by hand until 2026-09-08, and because deltaApplier's
+      # pickColumns silently drops anything the list does not name, six origin_* columns the factory
+      # emits were being discarded on arrival — with no error and no log line, since an unknown
+      # COLUMN is filtered while only an unknown TABLE throws.
+      #
+      # This step fails when the committed file no longer matches the installed factory, which is
+      # what makes a factory column addition a red build here rather than silent data loss. It is
+      # the producer half; tableMeta.spec covers the migrations half, in both directions.
+      - name: read-model column manifest is in sync with the factory
+        run: pnpm check:read-model-columns
+      - run: pnpm test
+
+      # Separate step, so a failure here reads as "the database disagrees"
+      # rather than being lost inside the unit suite's line.
+      - name: test:integration (real Postgres)
+        run: pnpm test:integration
+        env:
+          TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
+
+      - run: pnpm build

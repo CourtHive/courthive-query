@@ -1,0 +1,21 @@
+-- 003-add-matchup-embargo.sql
+-- Add the embargo release timestamp to the match_ups fact.
+--
+-- The read model stores publish/embargo as TIME-INDEPENDENT INPUTS, never a
+-- "visible now" boolean — a projection only refreshes on mutation, so a stored
+-- visibility flag would go stale the moment an embargo lifts. So:
+--   • published (already present) = publish INTENT (draw>stage>structure cascade)
+--   • embargo (this column)       = the effective release instant
+-- Actual public visibility is a READ-TIME gate:
+--   published = true AND (embargo IS NULL OR embargo <= now())
+-- (see QueryService.matchUpPubliclyVisible). The person-scoped /me reads do NOT
+-- gate — a participant sees their own matches regardless of publish/embargo.
+--
+-- `timestamptz`: cast() emits an offset-qualified ISO string (embargo values are
+-- validated to carry a Z/±offset), so Postgres normalizes it to an absolute
+-- instant and the read-time gate compares instants with no cast.
+--
+-- Additive + idempotent (safe to re-apply; no backfill needed — rows re-project
+-- from the CODES records, which are the source of truth).
+
+ALTER TABLE query_match_ups ADD COLUMN IF NOT EXISTS embargo timestamptz;
