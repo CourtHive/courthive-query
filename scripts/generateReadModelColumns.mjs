@@ -29,7 +29,7 @@ import path from 'node:path';
 const require = createRequire(import.meta.url);
 const OUT = path.join(process.cwd(), 'src', 'modules', 'projection', 'readModelColumns.generated.ts');
 
-const { readModel } = require('competition-factory');
+const { readModel, version: bundleVersion } = require('competition-factory');
 const columns = readModel?.READ_MODEL_COLUMNS;
 
 if (!columns || typeof columns !== 'object') {
@@ -47,7 +47,14 @@ if (!tables.length) {
   process.exit(1);
 }
 
+// The version the BUNDLE reports, which is the code the columns were just read from. Locally the
+// package resolves through the `link:` override to ../factory, whose package.json is bumped at release
+// while its dist/ may still hold an older build: 8.6.0's fan-out wrote 8.5.0's columns under an 8.6.0
+// header that way, and bump-factory-consumers.sh's "file names the new version" check passed. Reading
+// the bundle makes a stale dist/ name its own version, so that check fails. package.json is the
+// fallback for a factory that exports no version().
 const factoryVersion = (() => {
+  if (typeof bundleVersion === 'function') return bundleVersion();
   const entry = require.resolve('competition-factory');
   const root = entry.slice(0, entry.lastIndexOf(`${path.sep}dist${path.sep}`));
   return JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8')).version;
