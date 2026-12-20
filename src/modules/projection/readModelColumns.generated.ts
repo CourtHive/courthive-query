@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 //
-// Source: competition-factory `readModel.READ_MODEL_COLUMNS` (factory 8.5.0).
+// Source: competition-factory `readModel.READ_MODEL_COLUMNS` (factory 8.6.0).
 // Regenerate: pnpm gen:read-model-columns
 //
 // The factory OWNS the read model's row shape; this repository owns the migrations and the
