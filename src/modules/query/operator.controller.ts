@@ -1,5 +1,6 @@
 import { HiveIDGuard, type AuthedRequest } from '../../auth/hiveid.guard';
 import { OperatorAccessService } from './operator-access.service';
+import { operatorDesk } from './operatorDesk';
 import {
   BadRequestException,
   Controller,
@@ -39,7 +40,7 @@ function identity(req: AuthedRequest) {
 const batchSize = 101;
 const operatorId = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/;
 const accessible = `WITH accessible AS (
- SELECT qt.tournament_id, qt.tournament_name FROM query_tournaments qt
+ SELECT qt.tournament_id, qt.tournament_name, qt.operator_time_zone FROM query_tournaments qt
  JOIN tournaments t ON t.tournament_id = qt.tournament_id
  JOIN user_providers up ON up.user_id = $1 AND up.provider_id = $2
  WHERE qt.provider_id = $2 AND t.provider_id = $2 AND qt.tournament_id ~ '${operatorId.source}'
@@ -65,9 +66,9 @@ export class OperatorListController {
     const visible: { tournamentId: string; name: string }[] = [];
     let cursor = after;
     while (visible.length < batchSize) {
-      const { rows } = await this.pool.query<{ tournamentId: string; name: string }>(
+      const { rows } = await this.pool.query<{ tournamentId: string; name: string; timeZone: string | null }>(
         accessible +
-          ` SELECT tournament_id AS "tournamentId", tournament_name AS name FROM accessible WHERE tournament_id > $3 ORDER BY tournament_id LIMIT ${batchSize}`,
+          ` SELECT tournament_id AS "tournamentId", tournament_name AS name, operator_time_zone AS "timeZone" FROM accessible WHERE tournament_id > $3 ORDER BY tournament_id LIMIT ${batchSize}`,
         [...args, cursor],
       );
       if (!rows.length) break;
@@ -76,12 +77,29 @@ export class OperatorListController {
         rows.map((row) => row.tournamentId),
         response,
       );
-      visible.push(...rows.filter((row) => allowed.has(row.tournamentId)));
+      for (const { tournamentId, name, timeZone } of rows) {
+        if (allowed.has(tournamentId)) visible.push({ tournamentId, name, ...(timeZone && { timeZone }) });
+      }
       if (rows.length < batchSize) break;
       cursor = rows[batchSize - 1].tournamentId;
     }
     return visible.slice(0, batchSize);
   }
+  day(
+    req: AuthedRequest,
+    id: string,
+    date: string,
+    after?: string,
+    response?: Response,
+  ): Promise<Record<string, unknown>[]>;
+  day(
+    req: AuthedRequest,
+    id: string,
+    date: string,
+    after: string,
+    response: Response | undefined,
+    view: 'desk',
+  ): Promise<NonNullable<Awaited<ReturnType<typeof operatorDesk>>> | []>;
   @Header('Cache-Control', 'no-store')
   @Get('day')
   async day(
@@ -90,9 +108,11 @@ export class OperatorListController {
     @Query('date') date: string,
     @Query('after') after = '',
     @Res({ passthrough: true }) response?: Response,
+    @Query('view') view?: string,
   ) {
     const args = identity(req);
     if (
+      (view !== undefined && (view !== 'desk' || after !== '')) ||
       typeof id !== 'string' ||
       !operatorId.test(id) ||
       typeof after !== 'string' ||
@@ -105,9 +125,14 @@ export class OperatorListController {
     if (!Number.isFinite(midnight.getTime()) || midnight.toISOString().slice(0, 10) !== date || date.startsWith('0000'))
       throw new BadRequestException();
     const allowed = await this.access.allowed(req.headers?.authorization, [id], response);
-    if (!allowed.has(id)) {
+    const deny = () => {
       response?.setHeader('X-CMX-Official-Access', 'denied');
       return [];
+    };
+    if (!allowed.has(id)) return deny();
+    if (view === 'desk') {
+      const snapshot = await operatorDesk(this.pool, accessible, [...args, id, date]);
+      return snapshot ?? deny();
     }
     return (
       await this.pool.query(
