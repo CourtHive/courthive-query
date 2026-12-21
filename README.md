@@ -111,10 +111,30 @@ in a maintenance window. `query_projection_cursor` always stays logged. `/health
 
 ### Operator catalogue (CMX candidate)
 
-`GET /operator/tournaments` returns tournament IDs and names. `GET /operator/day?tournamentId=…&date=YYYY-MM-DD`
-returns scheduled match IDs, round, status and display names for that UTC calendar date. Both accept an optional
+`GET /operator/tournaments` returns tournament IDs, names and a resolved `timeZone` when available. `GET /operator/day?tournamentId=…&date=YYYY-MM-DD`
+returns scheduled match IDs, round, status and display names for that projected schedule date. Both accept an optional
 exclusive `after` ID and return up to 101 rows in ID order for a 100-row page with one lookahead. Both send
 `Cache-Control: no-store`.
+
+Add `&view=desk` to the day request for a single tournament-day snapshot. Omit the cursor.
+When present, `timeZone` is the tournament clock resolved by Factory. It applies to the requested calendar date.
+The authenticated snapshot may include a working schedule before publication. Public clients continue to use
+the published schedule endpoint.
+The response has `courts` (including empty courts, with venue and court labels) and `matches`
+(event, round, two sides, projected result and placement). The same SQL statement checks ownership,
+membership and grants and reads both lists. The desk rejects more than 1,000 matches or 500 courts
+with HTTP 413. A denied request still uses the denial header and empty array described below.
+
+- `placement: null` means the placement was withheld, is not projected yet or cannot be matched to the
+  authorized court catalogue. No venue, court, time or order is disclosed for that match.
+- A placement object with `courtId: null` is a dated match without a court assignment. Treat times
+  as schedule values. The response makes no claim about readiness or court availability.
+- A visible assigned match may include `placement.calledAt` for a call on the selected tournament day.
+  Calls are historical. Use the current match status to distinguish a called match from play or completion.
+- Migration `028-matchup-placement-and-operator-time-zone.sql` and the Factory 8.6.0 column list supply the schedule fields.
+  Migration `029-operator-day-index.sql` adds only the ordered tournament-day index.
+  Rebuild old projections from the source tournaments. Rows keep `schedule_projected=false` and withhold placement
+  until the projection runs. Never mark historical matches as projected by filling the marker alone.
 
 The verified HiveID admin-audience session must select a current member provider. SQL finds candidates with a live,
 tournament-wide scoring grant at the tournament’s current provider. Before returning official rows, Query asks CFS
