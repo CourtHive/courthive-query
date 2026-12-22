@@ -2,7 +2,7 @@
   "name": "courthive-query",
   "packageManager": "pnpm@12.27.0",
   "private": true,
-  "version": "0.10.1",
+  "version": "0.11.0",
   "description": "CourtHive read-model / query service (CQRS read-side). Owns flattened SQL projections of the tournament domain (tournaments, match_ups, match_up_competitors, entries, tournament_venues) in the shared courthive DB; consumes a projection outbox written by CFS subscription handlers and serves person/team/venue/provider reads as pure SQL joins — never deserializing a CODES/TODS record. NestJS + Postgres.",
   "author": "Charles Allen <charles@CourtHive.com> (CourtHive.com)",
   "license": "MIT",
