@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.11.0](https://github.com/CourtHive/courthive-query/compare/v0.10.1...v0.11.0) (2026-12-22)
+
+
+### Features
+
+* **operator:** serve authorized tournament day snapshots ([#14](https://github.com/CourtHive/courthive-query/issues/14)) ([03045db](https://github.com/CourtHive/courthive-query/commit/03045db6cfa5d77fe7360eda6f4d90aae5a46363))
+
 ## [0.10.1](https://github.com/CourtHive/courthive-query/compare/v0.10.0...v0.10.1) (2026-12-20)
 
 
