@@ -42,6 +42,15 @@ describe('migration 025 for a login without CREATEROLE', () => {
   });
 
   afterAll(async () => {
+    // On CI the test login's backend can still be connected here, after pool.end() has resolved. A FORCE
+    // drop then terminates it, and the closing client reports 57P01 as an unhandled error that fails the run.
+    // Wait until the database has no backends; FORCE stays as the backstop if one never leaves.
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline) {
+      const open = await admin.query('SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = $1', [DATABASE]);
+      if (open.rows[0].n === 0) break;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
     await admin.query(`DROP DATABASE IF EXISTS ${DATABASE} WITH (FORCE)`);
     await admin.query(`DROP ROLE IF EXISTS ${LOGIN}`);
     await admin.end();
