@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.11.3](https://github.com/CourtHive/courthive-query/compare/v0.11.2...v0.11.3) (2026-12-27)
+
+
+### Bug Fixes
+
+* **deps:** update competition-factory to 8.8.0 ([#27](https://github.com/CourtHive/courthive-query/issues/27)) ([65837d8](https://github.com/CourtHive/courthive-query/commit/65837d880fdd5660e0fcbd888c898adfa53a00f6))
+
 ## [0.11.2](https://github.com/CourtHive/courthive-query/compare/v0.11.1...v0.11.2) (2026-12-26)
 
 
