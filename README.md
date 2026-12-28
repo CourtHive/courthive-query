@@ -48,6 +48,14 @@ cannot slow down the mutation path.
 - **Seq-gap guard.** `seq` is assigned at insert, not at commit, so a gap can mean a transaction that is still in
   flight. The consumer holds at the first unsettled gap and steps over it only after Postgres transaction snapshots
   prove it can never be filled.
+- **Told when to drain, and says when it has.** CFS sends the Postgres notification `projection_queue_written` after
+  each commit that wrote outbox rows. The consumer listens on a connection of its own and drains at once, so a change
+  is applied within milliseconds instead of at the next poll. After applying a batch it sends `projection_applied`
+  with a JSON array of the tournament ids it applied, which CFS uses to tell clients that a reread will find the
+  change. Both are hints. The poll stays as the fallback: a lost notification, a lost connection (reopened with a
+  growing delay) or a CFS that sends none costs at most one poll interval. A gap is still held for at least one poll
+  interval, however the drain that found it was started. `LISTEN` needs a session of its own, so a
+  transaction-pooling proxy between this service and Postgres does not carry it.
 - **Snapshot spans.** A full re-projection of one tournament arrives as a span between begin and end markers. The
   consumer checks the span's delta count, purges that tournament's rows, and applies the span together.
 - **Singleton.** A session-scoped Postgres advisory lock guarantees that only one consumer drains a given database.
@@ -146,6 +154,11 @@ across hosts. Query forwards the caller’s bearer token only to that service, r
 every request. A denied day request returns an empty list with `X-CMX-Official-Access: denied` so CMX can refresh
 its catalogue when access changes. A CFS outage returns a service error. A CFS throttle preserves HTTP 429 and `Retry-After`.
 
+CFS answers 404 on that route while official operator access is switched off there. That is a setting, not an outage:
+nobody holds official access, so Query answers as it does for an account without it, with an empty catalogue and a
+denied day list, and logs once when this starts and once when it ends. A wrong `CFS_OPERATOR_BASE_URL` also answers
+404, which is why it is logged. Any other failure of that call (a timeout, a 5xx, a redirect) is still a service error.
+
 **Public visibility** is decided by SQL predicates evaluated with `now()` at query time, and is never stored as a flag.
 A match is public when it is published and its embargo has lifted. A tournament is public when it is published and its
 `visible_from` instant, if any, has passed. Embargoes therefore lift on time without re-projection. Every public read
@@ -170,7 +183,7 @@ read it to resume or hydrate a match.
 |---|---|
 | `GET /health` | Liveness, plus whether the Node version meets the runtime floor. |
 | `GET /health/core-db` | Connectivity to the shared database. Returns 503 when it cannot be reached. |
-| `GET /health/projection` | Consumer cursor, queue head, lag, applied and failure counts, and the last error. |
+| `GET /health/projection` | Consumer cursor, queue head, lag, applied and failure counts, and the last error. `wakeListening` is false while outbox-written notifications are not heard and the poll alone drains. |
 | `GET /health/projection/prune` | Prune watermark, rows deleted in the last run and in total, and the last run time and error. |
 
 ### Authentication
@@ -218,7 +231,7 @@ pick up factory changes without a publish. If you do not have that checkout, rem
 | `JWT_SECRET` | none | Legacy HS256 shared secret |
 | `JWT_ACCEPT_HS256` | `true` | Set to `false` to reject HS256 tokens |
 | `READ_MODEL_TABLES` | `follow` | `follow` (unlogged exactly when CFS's outbox is) or `logged`. See [Logged or unlogged](#logged-or-unlogged) |
-| `PROJECTION_POLL_MS` | `1000` | Consumer poll interval |
+| `PROJECTION_POLL_MS` | `1000` | Consumer poll interval: the fallback when no outbox-written notification is heard, and the shortest time a seq gap is held |
 | `PROJECTION_BATCH_SIZE` | `500` | Deltas read per batch |
 | `PROJECTION_PRUNE_ENABLED` | `true` | Turns outbox pruning on or off |
 | `PROJECTION_PRUNE_MS` | `21600000` (6 h) | Prune interval |

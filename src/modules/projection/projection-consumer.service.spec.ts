@@ -595,4 +595,126 @@ describe('ProjectionConsumerService', () => {
       expect((await svc.getStatus()).pendingGapHeldMs).toBeGreaterThanOrEqual(61_000);
     });
   });
+
+  /**
+   * CFS tells this service when it has committed outbox rows, so a change reaches the read model in milliseconds
+   * instead of at the next poll. The poll stays, as the fallback. A wake must not weaken the seq-gap guard, which
+   * relies on a poll interval passing before its reference snapshot is taken.
+   */
+  describe('outbox writes heard from CFS', () => {
+    const gapped = () => [row(1), row(2), row(4), row(5)];
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+    const fakeSignals = () => {
+      const signals = {
+        heard: undefined as undefined | (() => void),
+        announced: [] as string[][],
+        listen: vi.fn((onWritten: () => void) => {
+          signals.heard = onWritten;
+        }),
+        announceApplied: vi.fn((ids: Iterable<string>) => {
+          signals.announced.push([...ids]);
+        }),
+        status: () => ({ listening: true, wakes: 3, announced: signals.announced.length }),
+        onApplicationShutdown: vi.fn(async () => undefined),
+      };
+      return signals;
+    };
+
+    it('drains on a wake, without waiting for the poll', async () => {
+      const { pool, advanced, applied } = makePool({ cursor: 0, batches: [[row(1), row(2)]] });
+      const svc = new ProjectionConsumerService(pool);
+      svc.wake();
+      await settle();
+      await vi.waitFor(() => expect(advanced).toEqual([2]));
+      expect(applied).toHaveLength(2);
+    });
+
+    it('drains once more when a wake arrives during a drain, since that drain may have read its batch already', async () => {
+      const { pool, advanced } = makePool({ cursor: 0, batches: [[row(1)], [row(2)], [row(3)]] });
+      const svc = new ProjectionConsumerService(pool);
+      const first = svc.poll();
+      svc.wake();
+      svc.wake();
+      await first;
+      // one drain for the poll, one for the wakes heard during it; the third batch waits for its own signal
+      expect(advanced).toEqual([1, 2]);
+    });
+
+    it('starts listening after the first drain is scheduled, and announces the tournaments it applied', async () => {
+      const signals = fakeSignals();
+      const { pool } = makePool({
+        cursor: 0,
+        batches: [[row(1), row(2, { tournament_id: 't2' })], [], [row(3, { tournament_id: 't3' })]],
+      });
+      const svc = new ProjectionConsumerService(pool, signals as any);
+      await svc.onModuleInit();
+      await vi.waitFor(() => expect(signals.announced).toEqual([['t1', 't2']]));
+      expect(signals.listen).toHaveBeenCalledTimes(1);
+
+      await svc.poll();
+      expect(signals.announced).toHaveLength(1); // an empty drain announces nothing
+
+      signals.heard?.();
+      await vi.waitFor(() => expect(signals.announced).toEqual([['t1', 't2'], ['t3']]));
+      const status = await svc.getStatus();
+      expect(status).toMatchObject({ wakeListening: true, wakes: 3, appliedAnnounced: 2 });
+      await svc.onApplicationShutdown();
+      expect(signals.onApplicationShutdown).toHaveBeenCalledTimes(1);
+    });
+
+    it('reports no listener when it has none', async () => {
+      const { pool } = makePool({ cursor: 0, batches: [] });
+      const status = await new ProjectionConsumerService(pool).getStatus();
+      expect(status).toMatchObject({ wakeListening: false, wakes: 0, appliedAnnounced: 0 });
+    });
+
+    it('a woken drain never takes the reference snapshot of a gap a poll found', async () => {
+      const { pool, snapshots, advanced } = makePool({ cursor: 0, batches: [gapped(), gapped()], settled: [true] });
+      const svc = new ProjectionConsumerService(pool);
+      await svc.poll(); // finds the gap at seq 3
+      for (let i = 0; i < 3; i += 1) {
+        svc.wake();
+        await settle();
+      }
+      expect(snapshots).toHaveLength(0);
+      expect(advanced).toEqual([2]);
+
+      await svc.poll(); // the next scheduled poll takes it, as before
+      expect(snapshots).toHaveLength(1);
+    });
+
+    it('holds the snapshot of a gap a woken drain found until a poll interval has passed', async () => {
+      vi.useFakeTimers();
+      try {
+        const { pool, snapshots, advanced, settleChecks } = makePool({
+          cursor: 0,
+          batches: [gapped(), [row(3), row(4), row(5)]],
+          settled: [true],
+        });
+        const svc = new ProjectionConsumerService(pool); // pollMs defaults to 1000
+        svc.wake();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(advanced).toEqual([2]);
+        expect((await svc.getStatus()).pendingGapSeq).toBe(3);
+
+        // A scheduled poll that happens to fire a moment after the wake is too early for the snapshot.
+        await vi.advanceTimersByTimeAsync(999);
+        await svc.poll();
+        expect(snapshots).toHaveLength(0);
+
+        await vi.advanceTimersByTimeAsync(1);
+        await svc.poll();
+        expect(snapshots).toHaveLength(1);
+        expect(settleChecks).toHaveLength(0); // the poll that records it never settles
+
+        // With the snapshot recorded, a woken drain may run the settle check and read on.
+        svc.wake();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(settleChecks).toHaveLength(1);
+        expect(advanced).toEqual([2, 5]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
 });
