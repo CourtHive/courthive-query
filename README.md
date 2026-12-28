@@ -146,6 +146,11 @@ across hosts. Query forwards the caller’s bearer token only to that service, r
 every request. A denied day request returns an empty list with `X-CMX-Official-Access: denied` so CMX can refresh
 its catalogue when access changes. A CFS outage returns a service error. A CFS throttle preserves HTTP 429 and `Retry-After`.
 
+CFS answers 404 on that route while official operator access is switched off there. That is a setting, not an outage:
+nobody holds official access, so Query answers as it does for an account without it, with an empty catalogue and a
+denied day list, and logs once when this starts and once when it ends. A wrong `CFS_OPERATOR_BASE_URL` also answers
+404, which is why it is logged. Any other failure of that call (a timeout, a 5xx, a redirect) is still a service error.
+
 **Public visibility** is decided by SQL predicates evaluated with `now()` at query time, and is never stored as a flag.
 A match is public when it is published and its embargo has lifted. A tournament is public when it is published and its
 `visible_from` instant, if any, has passed. Embargoes therefore lift on time without re-projection. Every public read
