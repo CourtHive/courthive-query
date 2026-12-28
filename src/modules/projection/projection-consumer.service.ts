@@ -1,4 +1,4 @@
-import { Inject, Injectable, Logger, OnApplicationShutdown, OnModuleInit } from '@nestjs/common';
+import { Inject, Injectable, Logger, OnApplicationShutdown, OnModuleInit, Optional } from '@nestjs/common';
 import { Pool, PoolClient } from 'pg';
 
 import { buildDeltaSql, buildSnapshotPurge, OutboxRow, SNAPSHOT_BEGIN, SNAPSHOT_END } from './deltaApplier';
@@ -7,6 +7,7 @@ import { CURRENT_SNAPSHOT_SQL, GAP_SETTLED_SQL, planBatch } from './seqGap';
 import { describeMismatches, findPkMismatches } from './schemaGuard';
 import { FailureThrottle, ThrottleSink } from './failureThrottle';
 import { PG_POOL } from '../../storage/postgres.config';
+import { OutboxSignals } from './outboxSignals';
 
 const CONSUMER_ID = 'default';
 const UNDEFINED_TABLE = '42P01'; // pg: relation does not exist (queue not created by CFS yet)
@@ -40,6 +41,8 @@ interface PendingGap {
   horizon: number;
   /** `pg_current_snapshot()::text`, taken on the poll AFTER detection (see `drain`); null until then. */
   snapshot: string | null;
+  /** The reference snapshot is not taken before this time. 0 for a gap a scheduled poll found (see `drain`). */
+  snapshotNotBefore: number;
   since: number;
   warned: boolean;
 }
@@ -77,6 +80,12 @@ export interface ProjectionStatus {
   outboxResets: number;
   /** The read-model tables' persistence after the startup reconcile: 'unlogged', 'logged', or null if not run. */
   readModelTables: 'unlogged' | 'logged' | null;
+  /** Whether outbox writes are heard as CFS commits them. False means the poll alone drains, every `pollMs`. */
+  wakeListening: boolean;
+  /** Outbox writes heard since start. */
+  wakes: number;
+  /** `projection_applied` notifications sent since start. */
+  appliedAnnounced: number;
 }
 
 /**
@@ -103,6 +112,8 @@ export class ProjectionConsumerService implements OnModuleInit, OnApplicationShu
   private timer: ReturnType<typeof setInterval> | null = null;
   private running = false;
   private stopped = false;
+  /** An outbox write was heard while a drain was running: drain once more when it ends. */
+  private rerun = false;
 
   private lastSeq = 0;
   private applied = 0;
@@ -135,7 +146,10 @@ export class ProjectionConsumerService implements OnModuleInit, OnApplicationShu
   /** Null until checked; re-checked while false, so the column is picked up once CFS adds it. */
   private snapshotIdColumn: boolean | null = null;
 
-  constructor(@Inject(PG_POOL) private readonly pool: Pool) {
+  constructor(
+    @Inject(PG_POOL) private readonly pool: Pool,
+    @Optional() private readonly signals?: OutboxSignals,
+  ) {
     this.pollMs = Number(process.env.PROJECTION_POLL_MS ?? 1000);
     this.batchSize = Number(process.env.PROJECTION_BATCH_SIZE ?? 500);
     this.sink = {
@@ -189,6 +203,8 @@ export class ProjectionConsumerService implements OnModuleInit, OnApplicationShu
     this.timer = setInterval(() => void this.poll(), this.pollMs);
     this.timer.unref?.();
     void this.poll();
+    // The interval above stays as the fallback: a notification can be lost, and a CFS that sends none still drains.
+    this.signals?.listen(() => this.wake());
     this.logger.log(
       `projection consumer started (poll ${this.pollMs}ms, batch ${this.batchSize}, cursor ${this.lastSeq})`,
     );
@@ -220,6 +236,7 @@ export class ProjectionConsumerService implements OnModuleInit, OnApplicationShu
   async onApplicationShutdown(): Promise<void> {
     this.stopped = true;
     if (this.timer) clearInterval(this.timer);
+    await this.signals?.onApplicationShutdown();
     // Release the singleton so a redeploy's new process can claim it without waiting for the old
     // connection to time out. Postgres would free it on disconnect anyway; this makes it prompt.
     if (this.lockClient) {
@@ -234,10 +251,32 @@ export class ProjectionConsumerService implements OnModuleInit, OnApplicationShu
   }
 
   async poll(): Promise<void> {
+    await this.run(false);
+  }
+
+  /**
+   * CFS committed outbox rows: drain now instead of at the next poll. Heard while a drain is running, it asks for one
+   * more drain when that one ends, since the running drain may already have read its batch.
+   */
+  wake(): void {
+    if (this.stopped || this.haltedReason) return;
+    if (this.running) {
+      this.rerun = true;
+      return;
+    }
+    void this.run(true);
+  }
+
+  private async run(woken: boolean): Promise<void> {
     if (this.running || this.stopped || this.haltedReason) return;
     this.running = true;
     try {
-      await this.drain();
+      let viaWake = woken;
+      do {
+        this.rerun = false;
+        await this.drain(viaWake);
+        viaWake = true;
+      } while (this.rerun && !this.stopped && !this.haltedReason);
     } catch (err: any) {
       this.lastError = err?.message ?? String(err);
       this.failureThrottle.recordFailure(`batch drain failed: ${this.lastError}`, this.sink);
@@ -261,12 +300,19 @@ export class ProjectionConsumerService implements OnModuleInit, OnApplicationShu
    * while it is still open. By the next poll, at least one poll interval later, any transaction
    * that drew a seq before the gap was observed has long since had its xid assigned, so a
    * snapshot taken then counts it as in flight. The poll that records it never settles.
+   *
+   * A DRAIN STARTED BY A WAKE KEEPS THAT INTERVAL. A wake can arrive a millisecond after the drain that saw the gap,
+   * so "the next drain" is no longer "one poll interval later". Only a scheduled poll takes the reference snapshot,
+   * and for a gap that a woken drain found, not before one poll interval has passed since it was found. Once the
+   * snapshot exists, any drain may run the settle check: it compares against the snapshot, whenever it runs.
    */
-  private async drain(): Promise<void> {
+  private async drain(woken = false): Promise<void> {
+    if (woken && this.pendingGap?.snapshot === null) return;
     if (!(await this.followOutboxEpoch())) return;
     let permanentThrough = this.lastSeq;
     if (this.pendingGap) {
       if (this.pendingGap.snapshot === null) {
+        if (Date.now() < this.pendingGap.snapshotNotBefore) return;
         this.pendingGap.snapshot = await this.currentSnapshot();
         return;
       }
@@ -282,7 +328,11 @@ export class ProjectionConsumerService implements OnModuleInit, OnApplicationShu
       this.gapsSkipped += to - from + 1;
       this.logger.debug(`seq ${from === to ? from : `${from}-${to}`} never committed (rolled back) — skipped`);
     }
-    if (plan.advanceTo > this.lastSeq) await this.applyBatch(plan.apply, plan.advanceTo);
+    if (plan.advanceTo > this.lastSeq) {
+      await this.applyBatch(plan.apply, plan.advanceTo);
+      // The rows are committed: a reader told now finds them.
+      this.signals?.announceApplied(plan.apply.map((row) => row.tournament_id));
+    }
 
     if (plan.gapSeq === null) {
       this.pendingGap = null;
@@ -294,6 +344,7 @@ export class ProjectionConsumerService implements OnModuleInit, OnApplicationShu
         seq: plan.gapSeq,
         horizon: plan.horizon,
         snapshot: null,
+        snapshotNotBefore: woken ? Date.now() + this.pollMs : 0,
         since: Date.now(),
         warned: false,
       };
@@ -799,6 +850,7 @@ export class ProjectionConsumerService implements OnModuleInit, OnApplicationShu
 
   async getStatus(): Promise<ProjectionStatus> {
     const queueMaxSeq = await this.readQueueMaxSeq();
+    const signals = this.signals?.status();
     return {
       consumerId: CONSUMER_ID,
       halted: this.haltedReason,
@@ -821,6 +873,9 @@ export class ProjectionConsumerService implements OnModuleInit, OnApplicationShu
       outboxRecovering: this.outboxRecovering,
       outboxResets: this.outboxResets,
       readModelTables: this.readModelTables,
+      wakeListening: signals?.listening ?? false,
+      wakes: signals?.wakes ?? 0,
+      appliedAnnounced: signals?.announced ?? 0,
     };
   }
 }
