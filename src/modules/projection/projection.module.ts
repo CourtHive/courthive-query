@@ -8,10 +8,11 @@ import { Module } from '@nestjs/common';
 import { ProjectionConsumerService } from './projection-consumer.service';
 import { ProjectionHealthController } from './projection-health.controller';
 import { ProjectionPruneService } from './projection-prune.service';
+import { OutboxSignals } from './outboxSignals';
 
 @Module({
   controllers: [ProjectionHealthController],
-  providers: [ProjectionConsumerService, ProjectionPruneService],
+  providers: [ProjectionConsumerService, ProjectionPruneService, OutboxSignals],
   exports: [ProjectionConsumerService, ProjectionPruneService],
 })
 export class ProjectionModule {}
