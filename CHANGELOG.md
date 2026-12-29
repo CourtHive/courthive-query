@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.11.4](https://github.com/CourtHive/courthive-query/compare/v0.11.3...v0.11.4) (2026-12-29)
+
+
+### Bug Fixes
+
+* **operator:** answer while CFS operator routes are off; apply outbox writes as they commit ([#33](https://github.com/CourtHive/courthive-query/issues/33)) ([3ea99d2](https://github.com/CourtHive/courthive-query/commit/3ea99d23d4d5e51f4d3619e54d28fe1e1c6d8837))
+
 ## [0.11.3](https://github.com/CourtHive/courthive-query/compare/v0.11.2...v0.11.3) (2026-12-27)
 
 
