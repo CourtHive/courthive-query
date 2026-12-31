@@ -1,6 +1,6 @@
 import { verify } from 'jsonwebtoken';
 
-import { JWT_ASYM_ALG, getVerificationKey } from './jwtKeys';
+import { getVerificationEntry, isAsymmetricAlgorithm } from './jwtKeys';
 
 export interface TokenPayload {
   sub?: string;
@@ -26,8 +26,11 @@ function decodeHeader(token: string): { alg?: string; kid?: string } | null {
 /**
  * Dual-accept verifier mirroring the ecosystem's CFS/relay/declarations/AMS
  * verifiers:
- *   - ES256 tokens verified against the public key resolved by their `kid`
- *     (fail-closed on unknown/absent kid — never fall back to the HS secret);
+ *   - asymmetric tokens (ES256, ES384) verified against the public key
+ *     resolved by their `kid` (fail-closed on unknown/absent kid — never fall
+ *     back to the HS secret). The method is the KEY's: a token whose header
+ *     names another method than its key calls for is refused, so the header
+ *     only ever selects a key and never how that key is used;
  *   - HS256 tokens verified against the legacy shared `JWT_SECRET`
  *     (unless JWT_ACCEPT_HS256=false, the drain toggle);
  *   - `alg: none` and any other algorithm hard-rejected (downgrade guard).
@@ -38,11 +41,12 @@ export function verifyToken(token: string): TokenPayload {
   if (!alg) throw new TokenError('malformed token');
   if (alg === 'none') throw new TokenError('unsigned tokens are not accepted');
 
-  if (alg === JWT_ASYM_ALG) {
-    const key = getVerificationKey(header?.kid);
-    if (!key) throw new TokenError('unknown token signing key');
+  if (isAsymmetricAlgorithm(alg)) {
+    const entry = getVerificationEntry(header?.kid);
+    if (!entry) throw new TokenError('unknown token signing key');
+    if (entry.alg !== alg) throw new TokenError(`token algorithm ${alg} does not match its signing key`);
     try {
-      return verify(token, key, { algorithms: [JWT_ASYM_ALG] }) as TokenPayload;
+      return verify(token, entry.key, { algorithms: [entry.alg] }) as TokenPayload;
     } catch (err: any) {
       throw new TokenError(err?.message ?? 'token verification failed');
     }
