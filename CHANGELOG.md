@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.0](https://github.com/CourtHive/courthive-query/compare/v0.11.4...v0.12.0) (2026-12-31)
+
+
+### Features
+
+* **auth:** accept ES384 tokens; the method is read off the key ([#37](https://github.com/CourtHive/courthive-query/issues/37)) ([d543f78](https://github.com/CourtHive/courthive-query/commit/d543f785bf3fae496a06bcaf1dd4f7cc3f1be108))
+
 ## [0.11.4](https://github.com/CourtHive/courthive-query/compare/v0.11.3...v0.11.4) (2026-12-29)
 
 
