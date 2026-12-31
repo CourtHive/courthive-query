@@ -190,8 +190,9 @@ read it to resume or hydrate a match.
 
 This service **verifies** tokens and never issues them. It accepts the same bearer JWTs as the rest of the ecosystem:
 
-- ES256 tokens, verified against public keys selected by `kid`. Both a current and a previous key are supported, for
-  rotation.
+- ES256 and ES384 tokens, verified against public keys selected by `kid`. The method follows the key (P-256 is
+  ES256, P-384 is ES384); a token that names another method than its key calls for is refused. Both a current and a
+  previous key are supported, for rotation.
 - Legacy HS256 tokens signed with a shared secret. This path can be disabled with `JWT_ACCEPT_HS256=false`.
 - `alg: none` and any other algorithm are rejected.
 
@@ -226,7 +227,7 @@ pick up factory changes without a publish. If you do not have that checkout, rem
 | `PORT` | `3150` | HTTP port |
 | `NODE_ENV` | `development` | `development`, `production`, or `test` |
 | `PG_HOST`, `PG_PORT`, `PG_USER`, `PG_PASSWORD`, `PG_DATABASE` | `localhost`, `5432`, `courthive`, empty, `courthive` | The shared CourtHive database |
-| `JWT_KID`, `JWT_PUBLIC_KEY` | none | Current ES256 verification key (PEM SPKI) |
+| `JWT_KID`, `JWT_PUBLIC_KEY` | none | Current verification key (PEM SPKI): EC P-256 or P-384 |
 | `JWT_KID_PREVIOUS`, `JWT_PUBLIC_KEY_PREVIOUS` | none | Previous key, kept during rotation |
 | `JWT_SECRET` | none | Legacy HS256 shared secret |
 | `JWT_ACCEPT_HS256` | `true` | Set to `false` to reject HS256 tokens |

@@ -23,7 +23,7 @@ latest release.
 `courthive-query` is the read side of the CourtHive platform. It consumes the projection outbox that
 `competition-factory-server` writes and serves reads from flattened SQL tables. Public reads are
 gated by SQL visibility predicates evaluated at query time (published, embargo lifted); every other
-route verifies an ES256 HiveID token and, where it says so, a role (`score`, `admin`/`superadmin`)
+route verifies a HiveID token (ES256 or ES384, by the key) and, where it says so, a role (`score`, `admin`/`superadmin`)
 or a current provider membership. All guards fail closed. The realistic issues are these:
 
 - **Unpublished data through a public read** — a public route that returns a tournament or match
